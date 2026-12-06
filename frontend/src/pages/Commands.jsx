@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
-import { cmdLabel } from "../format";
+import { cmdLabel, statusZh } from "../format";
 
 export default function Commands() {
   const [list, setList] = useState([]);
@@ -9,21 +9,23 @@ export default function Commands() {
   return (
     <div className="page">
       <h2>指令槽</h2>
-      <p className="sub">已下发的点动、到位、半截与轨迹令。看状态，不看原始报文。</p>
+      <p className="sub">已下发的点动、到位、半截与轨迹令。门开闸口拒动也落一条「拒发」终态笔，不产生成功令、不挂在途。</p>
       <div className="panel">
         <div className="row"><button type="button" className="ghost" onClick={load}>刷新</button></div>
         <table>
           <thead><tr><th>号</th><th>轴</th><th>类型</th><th>目标</th><th>速度</th><th>状态</th><th>备注</th></tr></thead>
           <tbody>
             {list.map((c) => (
-              <tr key={c.id}>
+              <tr key={c.id} className={"cmd-" + c.status}>
                 <td>{c.id}</td><td>{c.axis_id}</td><td>{c.kind}</td>
-                <td>{c.target ?? "-"}</td><td>{c.speed ?? "-"}</td><td>{c.status}</td><td>{c.note}</td>
+                <td>{c.target ?? "-"}</td><td>{c.speed ?? "-"}</td>
+                <td><span className={"status-pill status-" + c.status}>{statusZh(c.status)}</span></td>
+                <td>{c.note}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        <p className="sub" style={{marginTop:12}}>{list.slice(0,5).map(cmdLabel).join(" ｜ ")}</p>
+        <p className="sub" style={{ marginTop: 12 }}>{list.slice(0, 5).map(cmdLabel).join(" ｜ ")}</p>
       </div>
     </div>
   );

@@ -127,7 +127,112 @@ th { color: var(--muted); font-weight: 600; }
   color: var(--steel);
   font-size: 12px;
 }
+.txt-ok { color: var(--ok); }
+.txt-danger { color: var(--danger); }
+
+/* ===== 互锁环 · 动前闸口 ===== */
+.gate-panel { border-left-color: var(--steel); }
+.gate-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: baseline; justify-content: space-between; }
+.gate-head h3 { margin: 0; font-size: 18px; font-family: var(--display); }
+.gate-authority {
+  font-size: 12px; font-weight: 700; color: #12151a; background: var(--steel);
+  padding: 2px 8px; margin-left: 8px; vertical-align: middle;
+}
+.persist-hint { color: var(--muted); font-size: 12px; }
+.gate-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0 12px; }
+.gate-opt {
+  text-align: left; background: #12171f; color: var(--text); border: 1px solid var(--line);
+  padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; cursor: pointer;
+  font-family: var(--font); font-weight: 400;
+}
+.gate-opt:hover { border-color: var(--steel); }
+.gate-opt:disabled { opacity: .6; cursor: wait; }
+.gate-opt-label { font-family: var(--display); font-weight: 800; font-size: 17px; }
+.gate-opt-hint { font-size: 12.5px; color: var(--muted); line-height: 1.5; }
+.gate-opt.on.gate-reject { border-color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
+.gate-opt.on.gate-reject .gate-opt-label { color: var(--danger); }
+.gate-opt.on.gate-allow { border-color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok); }
+.gate-opt.on.gate-allow .gate-opt-label { color: var(--ok); }
+.gate-readout {
+  display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center;
+  padding: 10px 12px; border: 1px solid var(--line); background: #12171f; font-size: 14px;
+}
+.gate-readout strong { font-size: 15px; }
+.gate-readout.verdict-reject { border-left: 3px solid var(--danger); }
+.gate-readout.verdict-reject [data-testid="gate-verdict"] { color: var(--danger); }
+.gate-readout.verdict-allow { border-left: 3px solid var(--ok); }
+.gate-readout.verdict-allow [data-testid="gate-verdict"] { color: var(--ok); }
+.gate-readout.verdict-closed { border-left: 3px solid var(--steel); }
+.gate-time { color: var(--muted); font-size: 12px; margin-left: auto; }
+.panel-title { margin: 0 0 10px; font-size: 16px; font-family: var(--display); }
+.door-row { background: rgba(110, 182, 255, 0.05); }
+.gate-tag { margin-left: 6px; color: var(--haz); border-color: var(--haz); }
+.il-state { font-weight: 700; font-size: 13px; }
+.il-state.is-closed { color: var(--ok); }
+.il-state.is-open { color: var(--danger); }
+
+/* ===== 点动手 · 上下文与账条 ===== */
+.jog-context { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center; border-left-color: var(--steel); font-size: 14px; }
+button.door-jog-btn {
+  background: transparent; color: var(--haz); border: 1px solid var(--haz);
+  font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; font-size: 13px;
+}
+button.door-jog-btn:hover { background: rgba(245, 197, 24, 0.12); }
+.ledger {
+  display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center;
+  margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); background: #12171f; font-size: 13.5px;
+}
+.ledger.ledger-deny { border-left: 3px solid var(--danger); }
+.ledger.ledger-deny strong { color: var(--danger); }
+.ledger.ledger-ok { border-left: 3px solid var(--ok); }
+.ledger.ledger-ok strong { color: var(--ok); }
+
+/* ===== 事记卷 ===== */
+.legend { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-left: 10px; }
+.dot-deny { background: var(--danger); }
+.dot-allow { background: var(--ok); }
+.dot-gate { background: var(--steel); }
+.ev-time { white-space: nowrap; color: var(--muted); font-size: 12.5px; }
+.kind-tag { display: inline-block; padding: 2px 8px; border: 1px solid var(--line); font-size: 12px; white-space: nowrap; }
+.kind-deny { color: var(--danger); border-color: var(--danger); }
+.kind-allow { color: var(--ok); border-color: var(--ok); }
+.kind-gate { color: var(--steel); border-color: var(--steel); }
+.kind-plain { color: var(--muted); }
+tr.ev-deny td { background: rgba(255, 90, 90, 0.07); }
+tr.ev-allow td { background: rgba(93, 222, 165, 0.06); }
+tr.ev-gate td { background: rgba(110, 182, 255, 0.05); }
+
+/* ===== 指令槽状态 pill ===== */
+.status-pill { display: inline-block; padding: 2px 8px; border: 1px solid var(--line); font-size: 12px; }
+.status-done { color: var(--ok); border-color: var(--ok); }
+.status-rejected { color: var(--danger); border-color: var(--danger); }
+.status-running, .status-queued { color: var(--steel); border-color: var(--steel); }
+.status-held { color: var(--haz); border-color: var(--haz); }
+.status-cut, .status-aborted { color: var(--danger); border-color: var(--danger); }
+tr.cmd-rejected td { background: rgba(255, 90, 90, 0.06); }
+
+/* ===== 安切合缝网格 ===== */
+.verify-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px;
+  margin-top: 14px;
+}
+.verify-grid > div {
+  border: 1px solid var(--line); background: #12171f; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.verify-grid > div > span { color: var(--muted); font-size: 12px; }
+.verify-grid > div > strong { font-size: 15px; }
+.verify-grid.is-ok { border-left: 3px solid var(--ok); padding-left: 4px; }
+.verify-grid.is-bad { border-left: 3px solid var(--danger); padding-left: 4px; }
+
 @media (max-width: 900px) {
   .top { grid-template-columns: 1fr; }
   .nav { justify-content: flex-start; }
+  .gate-seg { grid-template-columns: 1fr; }
 }
+
+/* ===== 在途防重入：请求期间禁用所有动作按钮 ===== */
+button:disabled { opacity: 0.55; cursor: wait; }
+button.gate-opt:disabled { cursor: progress; }
+button.door-jog-btn:disabled { cursor: progress; }

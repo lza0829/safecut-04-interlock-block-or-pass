@@ -46,6 +46,15 @@ CREATE TABLE IF NOT EXISTS interlocks (
   name TEXT NOT NULL,
   closed INTEGER NOT NULL
 );
+-- 互锁环上的「开门点动动前闸口」：IL-DOOR 断开这一拍 door-open-jog 的唯一动前权威。
+-- mode='reject' 开锁拒动（角差为零）；mode='allow' 开锁仍可动（照常加角）。
+-- 落 SQLite 而非页面状态，整页重进与冷加载后闸档都还在。
+CREATE TABLE IF NOT EXISTS door_gate (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  mode TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS half_cut (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   command_id INTEGER,

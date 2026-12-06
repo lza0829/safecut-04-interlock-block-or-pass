@@ -27,4 +27,7 @@ def seed_if_empty() -> None:
                 ("IL-MODE", "示教钥匙", 1),
             ],
         )
-        log(con, "seed", "种子轴、限幅、互锁与急停柱已落")
+        # 动前闸口默认「开锁拒动」：门断开时 door-open-jog 拒发、角不动。
+        # 可由互锁环页面/接口拨到「开锁仍可动」，落库持久化。
+        con.execute("INSERT INTO door_gate(id, mode, updated_by) VALUES (1, 'reject', 'seed')")
+        log(con, "seed", "种子轴、限幅、互锁、开门动前闸与急停柱已落")

@@ -16,6 +16,14 @@ export function formatResult(x) {
   if (x.soft_limit) parts.push(`软限 ${x.soft_limit}`);
   if (x.speed_cap) parts.push(`限速 ${x.speed_cap}`);
   if (x.engaged != null) parts.push(x.engaged ? `急停·${x.reason || ""}` : "急停松开");
+  if (x.档位) parts.push(`闸档 ${x.档位}`);
+  else if (x.动前闸文案) parts.push(`闸档 ${x.动前闸文案}`);
+  if (x.门态) parts.push(x.门态);
+  if (x.门开本拍判定) parts.push(`门开本拍 ${x.门开本拍判定}`);
+  if (x.角差 != null) parts.push(`角差 ${Number(x.角差).toFixed(1)}`);
+  if (x.前角 != null && x.后角 != null) parts.push(`角 ${Number(x.前角).toFixed(1)}→${Number(x.后角).toFixed(1)}`);
+  if (x.放行 === true) parts.push("闸口放行");
+  if (x.放行 === false) parts.push("闸口拒动");
   if (parts.length) return parts.join(" · ");
   return Object.keys(x)
     .map((k) => `${k} ${x[k]}`)
@@ -29,6 +37,19 @@ export function axisLabel(a) {
 
 export function stateZh(s) {
   return ({ idle: "空闲", moving: "运动中", held: "冻结", estop: "急停切断" }[s] || s);
+}
+
+export function statusZh(s) {
+  return ({
+    queued: "排队",
+    running: "在途",
+    done: "完成",
+    rejected: "拒发",
+    cut: "急停切断",
+    held: "冻结",
+    aborted: "中止",
+    draft: "草稿",
+  }[s] || s);
 }
 
 export function cmdLabel(c) {

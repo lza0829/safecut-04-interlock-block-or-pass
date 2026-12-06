@@ -1,8 +1,21 @@
 from __future__ import annotations
+
+import math
+
 from fastapi import APIRouter, Body
 from app.services import motion as m
 
 router = APIRouter()
+
+
+def _as_finite_number(v, name: str):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None, f"{name} 必须是数字"
+    if not math.isfinite(x):
+        return None, f"{name} 必须是有限数字"
+    return x, None
 
 
 @router.get("/轴册")
@@ -40,6 +53,26 @@ def interlocks():
     return m.list_interlocks()
 
 
+@router.get("/互锁环/动前闸")
+def door_gate_get():
+    return m.get_door_gate()
+
+
+@router.post("/互锁环/动前闸")
+def door_gate_set(body: dict = Body(...)):
+    # 兼容多种入参写法：{"档":"reject"} / {"mode":"allow"} / {"档位":"开锁拒动"} / {"mode":true}
+    raw = body.get("档", body.get("mode", body.get("gate", body.get("档位", "reject"))))
+    if isinstance(raw, bool):
+        mode = "allow" if raw else "reject"
+    else:
+        mode = str(raw).strip()
+        if mode in ("开锁拒动", "拒动", "reject", "deny", "false", "0"):
+            mode = "reject"
+        elif mode in ("开锁仍可动", "仍可动", "可动", "allow", "permit", "true", "1"):
+            mode = "allow"
+    return m.set_door_gate(mode, by=str(body.get("操作者", body.get("by", "控制台"))))
+
+
 @router.post("/互锁环/{iid}")
 def interlock_set(iid: str, body: dict = Body(...)):
     return m.set_interlock(iid, bool(body.get("closed", True)))
@@ -62,7 +95,26 @@ def estop_off():
 
 @router.post("/点动手")
 def jog(body: dict = Body(...)):
-    return m.enqueue_jog(str(body["axis_id"]), float(body.get("delta", 5)), body.get("speed"))
+    axis_id = body.get("axis_id")
+    if axis_id is None or str(axis_id).strip() == "":
+        return {"结果": "拒动", "说明": "点动参数非法：缺少 axis_id（轴编号）"}
+    delta, err = _as_finite_number(body.get("delta", 5), "点动增量 delta")
+    if err:
+        return {"结果": "拒动", "说明": f"点动参数非法：{err}"}
+    speed = body.get("speed")
+    if speed is not None:
+        speed, err = _as_finite_number(speed, "速度 speed")
+        if err:
+            return {"结果": "拒动", "说明": f"点动参数非法：{err}"}
+        if speed < 0:
+            return {"结果": "拒动", "说明": "点动参数非法：速度不能为负"}
+    tag = body.get("tag", body.get("场景", body.get("名目", body.get("name"))))
+    return m.enqueue_jog(
+        str(axis_id),
+        delta,
+        speed,
+        str(tag) if tag else None,
+    )
 
 
 @router.post("/到位令")

@@ -1,5 +1,19 @@
 from __future__ import annotations
+
+import threading
+
 from app.db import db, rows, one, log
+
+
+# 互锁环「开门点动动前闸口」的两档。同一拍只允许这一枚闸决定 IL-DOOR 断开时的
+# door-open-jog 成败；互锁列表的通断旁读、限幅钉的总互锁开关都不得顶替它。
+GATE_DOOR_ID = "IL-DOOR"
+GATE_MODE_REJECT = "reject"   # 开锁拒动：门断开期间点动必败，J1 角差为零
+GATE_MODE_ALLOW = "allow"      # 开锁仍可动：同一断开条件下点动成功，角度真实增加
+GATE_LABELS = {
+    GATE_MODE_REJECT: "开锁拒动",
+    GATE_MODE_ALLOW: "开锁仍可动",
+}
 
 
 def _policy(con):
@@ -16,6 +30,98 @@ def _interlocks_ok(con) -> bool:
         return True
     open_ones = rows(con, "SELECT * FROM interlocks WHERE closed=0")
     return len(open_ones) == 0
+
+
+def _ensure_door_gate(con) -> dict:
+    """保证 door_gate 有且仅有 id=1 一行；老库升级时缺行则落默认拒动档。"""
+    g = one(con, "SELECT * FROM door_gate WHERE id=1")
+    if g is None:
+        con.execute(
+            "INSERT INTO door_gate(id, mode, updated_by) VALUES (1, ?, 'migrate')",
+            (GATE_MODE_REJECT,),
+        )
+        g = one(con, "SELECT * FROM door_gate WHERE id=1")
+    if g["mode"] not in GATE_LABELS:
+        con.execute("UPDATE door_gate SET mode=? WHERE id=1", (GATE_MODE_REJECT,))
+        g = one(con, "SELECT * FROM door_gate WHERE id=1")
+    return g
+
+
+def _gate_view(g: dict) -> dict:
+    mode = g["mode"]
+    return {
+        "闸口": "door-open-jog",
+        "权威": "互锁环动前闸口",
+        "mode": mode,
+        "档": mode,
+        "档位": GATE_LABELS[mode],
+        "更新时间": g.get("updated_at") or "",
+        "更新者": g.get("updated_by") or "",
+        "说明": (
+            "IL-DOOR 护罩门断开时，door-open-jog 一律拒发，轴角保持裁前、角差为零"
+            if mode == GATE_MODE_REJECT
+            else "IL-DOOR 护罩门断开时，door-open-jog 照常放行，按增量真实加角"
+        ),
+    }
+
+
+def get_door_gate():
+    with db() as con:
+        return _gate_view(_ensure_door_gate(con))
+
+
+def set_door_gate(mode: str, by: str = "控制台"):
+    mode = str(mode or "").strip().lower()
+    if mode not in GATE_LABELS:
+        return {"结果": "闸口设置失败", "说明": f"未知闸档 {mode!r}，只接受 reject / allow"}
+    with db() as con:
+        g = _ensure_door_gate(con)
+        old = g["mode"]
+        con.execute(
+            "UPDATE door_gate SET mode=?, updated_at=datetime('now'), updated_by=? WHERE id=1",
+            (mode, by),
+        )
+        g = one(con, "SELECT * FROM door_gate WHERE id=1")
+        view = _gate_view(g)
+        if old != mode:
+            log(
+                con,
+                "动前闸",
+                f"互锁环动前闸口拨为「{GATE_LABELS[mode]}」（{old}→{mode}）："
+                f"IL-DOOR 断开时 door-open-jog {'拒动且角差为零' if mode == GATE_MODE_REJECT else '放行并按增量加角'}",
+            )
+        else:
+            log(con, "动前闸", f"动前闸口复核仍在「{GATE_LABELS[mode]}」档")
+        return {
+            **view,
+            "结果": "闸口已拨",
+            "说明": f"动前闸档=「{GATE_LABELS[mode]}」；门断开时 {view['说明']}",
+        }
+
+
+def _door_state(con) -> dict | None:
+    return one(con, "SELECT * FROM interlocks WHERE id=?", (GATE_DOOR_ID,))
+
+
+def _door_open(con) -> bool:
+    d = _door_state(con)
+    return bool(d and not d["closed"])
+
+
+# 同一轴的点动「读当前角→算目标→写绝对角」必须串行，否则并发/连点会用旧快照
+# 互相覆盖（8 个 +1 最终只 +1）。单 uvicorn worker 下进程内 per-axis 锁即可；
+# 不同轴互不阻塞，SQLite 写锁再兜底跨连接串行。
+_AXIS_LOCKS: dict[str, threading.Lock] = {}
+_AXIS_LOCKS_GUARD = threading.Lock()
+
+
+def _axis_lock(axis_id: str) -> threading.Lock:
+    with _AXIS_LOCKS_GUARD:
+        lk = _AXIS_LOCKS.get(axis_id)
+        if lk is None:
+            lk = threading.Lock()
+            _AXIS_LOCKS[axis_id] = lk
+        return lk
 
 
 def list_axes():
@@ -97,7 +203,61 @@ def clear_estop():
         return {"结果": "已恢复", "说明": "急停柱松开，轴态灯回空闲"}
 
 
-def enqueue_jog(axis_id: str, delta: float, speed: float | None = None):
+def _deny_door_open_jog(con, ax: dict, axis_id: str, delta: float, gate: dict, tag: str) -> dict:
+    """门断开 + 闸档=开锁拒动 的唯一拒动落点：不碰轴角、不置运动态，
+    指令槽落一条 terminal 的 rejected 拒动笔，事记落可与成功点动区分的拒动条目。"""
+    mode = gate["mode"]
+    label = GATE_LABELS[mode]
+    before = float(ax["pos"])
+    intended = before + float(delta)
+    tag_part = f"；名目 {tag}" if tag else ""
+    note = (
+        f"动前闸口=「{label}」(reject)；IL-DOOR 护罩门断开，door-open-jog 被闸口拒发；"
+        f"{axis_id} 角保持 {before:.1f}（角差 0.0）{tag_part}"
+    )
+    cur = con.execute(
+        "INSERT INTO commands(axis_id, kind, target, speed, status, note) VALUES (?,?,?,?, 'rejected', ?)",
+        (axis_id, "jog", intended, ax["vel_limit"], note),
+    )
+    cid = cur.lastrowid
+    log(
+        con,
+        "开门点动·拒",
+        f"IL-DOOR 断开 · 闸档「{label}」 → {axis_id} door-open-jog Δ={delta:g} 拒动；"
+        f"角 {before:.1f} 裁前保持，角差 0.0，轴态空闲；拒动笔指令 #{cid} 落 rejected{tag_part}",
+    )
+    return {
+        "结果": "拒动",
+        "说明": (
+            f"动前闸口档为「{label}」：护罩门 IL-DOOR 断开期间，{axis_id} 的 door-open-jog 必须拒动，"
+            f"{axis_id} 角保持裁前 {before:.1f}（角差 0.0）。把互锁环动前闸拨到「开锁仍可动」，同门态再点才会放行。"
+        ),
+        "权威": "互锁环动前闸口",
+        "gate": "door-open-jog",
+        "mode": mode,
+        "闸档": mode,
+        "档位": label,
+        "门态": "IL-DOOR 断开",
+        "门开": True,
+        "角差": 0.0,
+        "前角": before,
+        "后角": before,
+        "放行": False,
+        "指令号": cid,
+    }
+
+
+def enqueue_jog(axis_id: str, delta: float, speed: float | None = None, tag: str | None = None):
+    # 同轴向点动串行化，杜绝并发/连点的读-改-写丢增量（F1）。
+    lk = _axis_lock(str(axis_id))
+    lk.acquire()
+    try:
+        return _enqueue_jog_impl(axis_id, delta, speed, tag)
+    finally:
+        lk.release()
+
+
+def _enqueue_jog_impl(axis_id: str, delta: float, speed: float | None = None, tag: str | None = None):
     with db() as con:
         ax = one(con, "SELECT * FROM axes WHERE id=?", (axis_id,))
         if not ax:
@@ -105,9 +265,28 @@ def enqueue_jog(axis_id: str, delta: float, speed: float | None = None):
         e = _estop(con)
         if e and e["engaged"]:
             return {"结果": "拒动", "说明": "急停柱按下，点动手失效"}
-        if not _interlocks_ok(con):
-            return {"结果": "拒动", "说明": "互锁环未合，禁止点动"}
+
+        # —— 同拍唯一动前权威：互锁环新开的「开门点动动前闸口」。——
+        # 仅当 IL-DOOR 断开这一拍介入；门闭合时闸不拦（两档下闭合门都必须成功）。
+        gate = _ensure_door_gate(con)
+        door_open = _door_open(con)
+        if door_open and gate["mode"] == GATE_MODE_REJECT:
+            return _deny_door_open_jog(con, ax, axis_id, delta, gate, tag or "")
+
+        # 光幕 / 示教钥匙等其余互锁，仍按限幅钉「动前要互锁合」旁守；
+        # 它们不是开门这一拍的权威，不能顶替上面那枚闸。
         p = _policy(con)
+        if p and p["require_interlock"]:
+            others_open = rows(
+                con,
+                "SELECT id, name FROM interlocks WHERE closed=0 AND id<>?",
+                (GATE_DOOR_ID,),
+            )
+            if others_open:
+                names = "、".join(f"{o['id']}({o['name']})" for o in others_open)
+                log(con, "reject", f"{axis_id} 点动被其余互锁断开回绝：{names}")
+                return {"结果": "拒动", "说明": f"互锁环 {names} 断开，禁止点动（开门动前闸只管 IL-DOOR 这一拍）"}
+
         target = ax["pos"] + delta
         note = ""
         if p["soft_limit"] == "reject" and (target < ax["soft_min"] or target > ax["soft_max"]):
@@ -132,8 +311,51 @@ def enqueue_jog(axis_id: str, delta: float, speed: float | None = None):
         con.execute("UPDATE axes SET pos=?, state='moving' WHERE id=?", (target, axis_id))
         con.execute("UPDATE commands SET status='done' WHERE id=?", (cid,))
         con.execute("UPDATE axes SET state='idle' WHERE id=?", (axis_id,))
-        log(con, "jog", f"{axis_id} → {target:.1f} @ {spd}")
-        return {"结果": "点动完成", "说明": f"{axis_id} 到 {target:.1f}" + (f"（{note}）" if note else ""), "指令号": cid}
+        before = float(ax["pos"])
+        actual_delta = round(float(target) - before, 6)
+        tag_part = f"；名目 {tag}" if tag else ""
+        if door_open and gate["mode"] == GATE_MODE_ALLOW:
+            # 可动档 + 门仍断开：这是与拒动笔严格分开的「放行动笔」，文案不得与拒动混用。
+            allow_note = ((note + " · ") if note else "") + (
+                f"开门闸档「{GATE_LABELS[GATE_MODE_ALLOW]}」放行 IL-DOOR 断开点动{tag_part}"
+            )
+            con.execute("UPDATE commands SET note=? WHERE id=?", (allow_note, cid))
+            log(
+                con,
+                "开门点动·放",
+                f"IL-DOOR 断开 · 闸档「{GATE_LABELS[GATE_MODE_ALLOW]}」放行："
+                f"{axis_id} door-open-jog Δ={delta:g} → {target:.1f}（实际角差 {actual_delta:g}）@ {spd}"
+                f"；指令 #{cid} done{tag_part}",
+            )
+            return {
+                "结果": "点动完成",
+                "说明": (
+                    f"动前闸档为「{GATE_LABELS[GATE_MODE_ALLOW]}」：IL-DOOR 仍断开，"
+                    f"{axis_id} 的 door-open-jog 放行，角 {before:.1f} → {target:.1f}（角差 {actual_delta:g}）。"
+                    + (f"（{note}）" if note else "")
+                ),
+                "权威": "互锁环动前闸口",
+                "gate": "door-open-jog",
+                "mode": GATE_MODE_ALLOW,
+                "闸档": GATE_MODE_ALLOW,
+                "档位": GATE_LABELS[GATE_MODE_ALLOW],
+                "门态": "IL-DOOR 断开",
+                "门开": True,
+                "角差": actual_delta,
+                "前角": before,
+                "后角": float(target),
+                "放行": True,
+                "指令号": cid,
+            }
+        log(con, "jog", f"{axis_id} → {target:.1f} @ {spd}{tag_part}")
+        return {
+            "结果": "点动完成",
+            "说明": f"{axis_id} 到 {target:.1f}" + (f"（{note}）" if note else ""),
+            "角差": actual_delta,
+            "前角": before,
+            "后角": float(target),
+            "指令号": cid,
+        }
 
 
 def enqueue_goto(axis_id: str, target: float, speed: float | None = None):
@@ -274,6 +496,13 @@ def verify():
         axes = rows(con, "SELECT * FROM axes")
         open_cmds = rows(con, "SELECT * FROM commands WHERE status IN ('queued','running','held')")
         e = _estop(con)
+        gate = _ensure_door_gate(con)
+        door = _door_state(con)
+        door_open = bool(door and not door["closed"])
+        gate_mode = gate["mode"] if gate["mode"] in GATE_LABELS else GATE_MODE_REJECT
+        door_verdict = (
+            ("拒动" if gate_mode == GATE_MODE_REJECT else "放行") if door_open else "门合正常"
+        )
         bad = []
         for ax in axes:
             if e and e["engaged"] and ax["state"] != "estop":
@@ -283,6 +512,24 @@ def verify():
         for c in open_cmds:
             if e and e["engaged"] and c["status"] == "running":
                 bad.append(f"指令 {c['id']} 急停下仍 running")
+        # 门开这一拍的账必须闭合：不得有门开期间遗留的在途/排队/冻结令，
+        # 也不得有「拒动档却落 done 的开门点动」这类闸账矛盾。
+        dangling_door = rows(
+            con,
+            "SELECT id, axis_id, status, note FROM commands "
+            "WHERE status IN ('queued','running','held') AND (note LIKE '%IL-DOOR%' OR note LIKE '%door-open-jog%' OR note LIKE '%开门闸%')",
+        )
+        for c in dangling_door:
+            bad.append(f"门开闸口留下悬挂令 #{c['id']}（{c['status']}）")
+        if door_open and gate_mode == GATE_MODE_REJECT:
+            contradictory = rows(
+                con,
+                "SELECT id FROM commands WHERE status='done' AND kind='jog' "
+                "AND (note LIKE '%开门闸档「开锁拒动」%' OR note LIKE '%door-open-jog%拒%')",
+            )
+            # 拒动档的拒动笔一律是 rejected；若出现带拒动闸注记的 done 笔，就是拒动却加角的账错。
+            for c in contradictory:
+                bad.append(f"拒动档下指令 #{c['id']} 却为 done，闸账矛盾")
         ok = len(bad) == 0
         return {
             "结果": "合缝" if ok else "撕裂",
@@ -291,4 +538,9 @@ def verify():
             "轴数": len(axes),
             "未完指令": len(open_cmds),
             "急停": bool(e and e["engaged"]),
+            "动前闸档": gate_mode,
+            "动前闸文案": GATE_LABELS[gate_mode],
+            "门态": f"{GATE_DOOR_ID} " + ("断开" if door_open else "闭合"),
+            "门开本拍判定": door_verdict,
+            "门开悬挂令": len(dangling_door),
         }
